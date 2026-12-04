@@ -52,14 +52,17 @@ typedef struct JsonArray{
     size_t nbOfElement;
     JsonValue * listeOfValue;
 
-    JsonValue parent;   // interne : lire avec getParent
+    JsonValue parent;
+    char* key;
 }JsonArray;
 
 typedef struct JsonObject{
     size_t nbOfElement;
     JsonPair * listeOfPair;
 
-    JsonValue parent;   // interne : lire avec getParent
+    JsonValue parent;
+    char* key;
+
     char** listeOfSortedKey;
 }JsonObject;
 
@@ -124,6 +127,12 @@ size_t getIndexFromArray(JsonArray* ary, JsonValue target);
 // Seuls les objets et les tableaux connaissent leur parent : pour une string, un nombre... c'est toujours JSON_NULL.
 // Ce n'est pas une copie : modifier le résultat modifie le vrai parent, et il ne faut pas le libérer.
 JsonValue getParent(JsonValue child);
+
+// Clé de `child` dans son objet parent, ou NULL s'il n'en a pas (racine, parent tableau, ou valeur pas encore ajoutée).
+// Comme getParent, seulement pour les objets et les tableaux : pour une string, un nombre... c'est toujours NULL.
+// Clé stockée (forme JSON, à décoder avec unescapeString) : ne pas la modifier ni la libérer.
+// Elle n'est plus valable une fois `child` supprimé ou remplacé.
+char* getKey(JsonValue child);
 
 // Décode une string stockée (forme JSON : \" \\ \n \u0041...) vers le texte réel, par exemple un mot de passe.
 // *dest doit valoir NULL : il reçoit une nouvelle chaîne, à effacer avec stringToZero puis libérer avec free.

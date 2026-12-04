@@ -69,6 +69,18 @@ static int estParent(JsonValue* enfant, JsonValue attendu){
     return p.type == JSON_OBJECT ? p.value.object == attendu.value.object : p.value.array == attendu.value.array;
 }
 
+// Verifie la cle rendue par getKey (attendu : NULL s'il ne doit pas y en avoir)
+static int aPourCle(JsonValue* enfant, const char* attendu){
+    if(enfant == NULL){
+        return 0;
+    }
+    char* k = getKey(*enfant);
+    if(k == NULL || attendu == NULL){
+        return k == NULL && attendu == NULL;
+    }
+    return strcmp(k, attendu) == 0;
+}
+
 int main(void){
     printf("=== CSON : tests\n");
 
@@ -269,8 +281,36 @@ int main(void){
     x = getValueFromObject(p.value.object, "x");
     verifier(estParent(x, p) && estParent(&x->value.array->listeOfValue[0], *x), "toujours bon apres 1000 ajouts");
     freeValue(p);
-    freeValue(vide);
     freeValue(t);
+
+    ////////////////////////////////////////////////////////////////////////
+    printf("\n[9] Cle dans le parent (getKey)\n");
+    verifier(aPourCle(getValueFromObject(obj, "adresse"), "adresse") && aPourCle(getValueFromObject(obj, "notes"), "notes"), "objet et tableau lus");
+    verifier(aPourCle(&racine, NULL) && aPourCle(getValueFromObject(obj, "age"), NULL), "racine et nombre : pas de cle");
+    char jumeaux[] = "{\"a\": {}, \"b\": {}, \"c\": [{}]}";
+    JsonValue j = initCson(jumeaux);
+    JsonObject* jo = j.value.object;
+    verifier(aPourCle(getValueFromObject(jo, "a"), "a") && aPourCle(getValueFromObject(jo, "b"), "b"), "deux enfants identiques : bonne cle");
+    verifier(aPourCle(&getValueFromObject(jo, "c")->value.array->listeOfValue[0], NULL), "dans un tableau : pas de cle");
+    addToObject(jo, "q\"", vide, 0);
+    removeFromObject(jo, 1);   // supprime a
+    verifier(aPourCle(getValueFromObject(jo, "q\""), "q\\\"") && aPourCle(getValueFromObject(jo, "b"), "b"), "apres ajout au debut et suppression");
+    JsonPair pj;
+    pj.key = "nouveau";
+    pj.value = vide;
+    modifyObject(jo, pj, 1);   // remplace b
+    verifier(aPourCle(getValueFromObject(jo, "nouveau"), "nouveau"), "modifyObject");
+    JsonValue cj;
+    cpyValue(&cj, &j);
+    JsonValue* cn = getValueFromObject(cj.value.object, "nouveau");
+    verifier(aPourCle(cn, "nouveau") && getKey(*cn) != getKey(*getValueFromObject(jo, "nouveau")), "copie : sa propre cle");
+    freeValue(j);
+    verifier(aPourCle(cn, "nouveau"), "copie toujours bonne apres avoir libere l'original");
+    cpyValue(&j, cn);
+    verifier(aPourCle(&j, NULL), "copie d'un enfant : pas de cle");
+    freeValue(j);
+    freeValue(cj);
+    freeValue(vide);
 
     freeValue(racine);
     printf("\n=== %d tests reussis, %d echoues\n", g_ok, g_ko);
