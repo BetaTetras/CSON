@@ -57,6 +57,18 @@ static int decodeEn(JsonValue* v, const char* attendu){
     return ok;
 }
 
+// Verifie que le parent de enfant est bien attendu (la meme adresse, pas une copie)
+static int estParent(JsonValue* enfant, JsonValue attendu){
+    if(enfant == NULL){
+        return 0;
+    }
+    JsonValue p = getParent(*enfant);
+    if(p.type != attendu.type){
+        return 0;
+    }
+    return p.type == JSON_OBJECT ? p.value.object == attendu.value.object : p.value.array == attendu.value.array;
+}
+
 int main(void){
     printf("=== CSON : tests\n");
 
@@ -209,6 +221,56 @@ int main(void){
     free(grosTexte);
     freeValue(grosRelu);
     freeValue(gros);
+
+    ////////////////////////////////////////////////////////////////////////
+    printf("\n[8] Parent (getParent)\n");
+    verifier(getParent(racine).type == JSON_NULL, "la racine n'a pas de parent");
+    verifier(estParent(getValueFromObject(obj, "adresse"), racine), "parent d'un objet lu");
+    verifier(estParent(getValueFromObject(obj, "notes"), racine), "parent d'un tableau lu");
+    verifier(getParent(*getValueFromObject(obj, "age")).type == JSON_NULL, "un nombre ne connait pas son parent");
+
+    char imbrique[] = "[[1], {\"a\": {\"b\": []}}]";
+    JsonValue t = initCson(imbrique);
+    JsonValue* t1 = &t.value.array->listeOfValue[1];
+    JsonValue* a = getValueFromObject(t1->value.object, "a");
+    verifier(estParent(&t.value.array->listeOfValue[0], t) && estParent(t1, t), "parent = tableau");
+    verifier(estParent(a, *t1) && estParent(getValueFromObject(a->value.object, "b"), *a), "parents sur plusieurs niveaux");
+
+    JsonValue ct;
+    cpyValue(&ct, &t);
+    JsonValue* ct1 = &ct.value.array->listeOfValue[1];
+    verifier(estParent(ct1, ct) && estParent(getValueFromObject(ct1->value.object, "a"), *ct1), "copie : les enfants pointent vers la copie");
+    freeValue(ct);
+    cpyValue(&ct, a);
+    verifier(getParent(ct).type == JSON_NULL, "copie d'un enfant : pas de parent");
+    freeValue(ct);
+
+    JsonValue p;
+    JsonValue vide;
+    newJsonObject(&p);
+    newJsonArray(&vide);
+    verifier(getParent(p).type == JSON_NULL && getParent(vide).type == JSON_NULL, "valeurs neuves : pas de parent");
+    addToObject(p.value.object, "x", vide, 0);
+    verifier(estParent(getValueFromObject(p.value.object, "x"), p), "addToObject");
+    JsonPair px;
+    px.key = "x";
+    px.value = t;
+    modifyObject(p.value.object, px, 0);
+    JsonValue* x = getValueFromObject(p.value.object, "x");
+    verifier(estParent(x, p), "modifyObject");
+    addToArray(x->value.array, vide, 0);
+    verifier(estParent(&x->value.array->listeOfValue[0], *x), "addToArray");
+    modifyArray(x->value.array, p, 0);
+    verifier(estParent(&x->value.array->listeOfValue[0], *x), "modifyArray");
+    for(int i = 0; i < 1000; i++){   // realloc : la liste de p est deplacee plusieurs fois
+        sprintf(cle, "k%d", i);
+        addToObject(p.value.object, cle, vide, 0);
+    }
+    x = getValueFromObject(p.value.object, "x");
+    verifier(estParent(x, p) && estParent(&x->value.array->listeOfValue[0], *x), "toujours bon apres 1000 ajouts");
+    freeValue(p);
+    freeValue(vide);
+    freeValue(t);
 
     freeValue(racine);
     printf("\n=== %d tests reussis, %d echoues\n", g_ok, g_ko);

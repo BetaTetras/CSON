@@ -9,7 +9,7 @@
 #define JSON_MAX_DEPTH 512
 #define HEXA_TAB "0123456789abcdef"
 
-#define VERSION_CSON 2.1
+#define VERSION_CSON 2.2
 
 // Les types et les fonctions publiques sont dans cson.h.
 // Tout ce qui suit est interne : "static" les rend invisibles en dehors de ce fichier.
@@ -24,6 +24,7 @@ static char witchEscapeChar(char c);
 static char witchCharEscape(char c);
 static int getPosInHEXA_TAB(char c);
 static size_t findKey(JsonObject* obj, char* storedKey,size_t* sortedPos);
+static void setParent(JsonValue child,JsonValue parent);
 static int bt_qsort(char** list,size_t size);
 static int bt_dichotomie(char** list, size_t size, char* key, size_t* pos,int* found);
 static void swap(char** str1,char** str2);
@@ -571,6 +572,7 @@ int newJsonObject(JsonValue* dest){
     dest->value.object->nbOfElement = 0;
     dest->value.object->listeOfPair = NULL;
     dest->value.object->listeOfSortedKey = NULL;
+    dest->value.object->parent = initJsonValue(JSON_NULL);
 
     return 0;
 }
@@ -590,6 +592,7 @@ int newJsonArray(JsonValue* dest){
     }
     dest->value.array->nbOfElement = 0;
     dest->value.array->listeOfValue = NULL;
+    dest->value.array->parent = initJsonValue(JSON_NULL);
 
     return 0;
 }
@@ -777,6 +780,10 @@ int addToObject(JsonObject* obj, char* key, JsonValue value,size_t index){
     obj->listeOfSortedKey[sortedPos] = cpy_key;
     obj->nbOfElement++;
 
+    JsonValue parent = initJsonValue(JSON_OBJECT);
+    parent.value.object = obj;
+    setParent(cpy_value,parent);
+
     return 0;
 }
 
@@ -805,6 +812,10 @@ int addToArray(JsonArray* ary, JsonValue value, size_t index){
     }
     newListe[index] = cpy_value;
     ary->nbOfElement++;
+
+    JsonValue parent = initJsonValue(JSON_ARRAY);
+    parent.value.array = ary;
+    setParent(cpy_value,parent);
 
     return 0;
 }
@@ -933,6 +944,10 @@ int modifyObject(JsonObject* obj,JsonPair paire,size_t index){
     freeValue(obj->listeOfPair[index].value);
     obj->listeOfPair[index] = newPair;
 
+    JsonValue parent = initJsonValue(JSON_OBJECT);
+    parent.value.object = obj;
+    setParent(newPair.value,parent);
+
     return 0;
 }
 
@@ -950,6 +965,10 @@ int modifyArray(JsonArray* ary, JsonValue value, size_t index){
 
     freeValue(ary->listeOfValue[index]);
     ary->listeOfValue[index] = newValue;
+
+    JsonValue parent = initJsonValue(JSON_ARRAY);
+    parent.value.array = ary;
+    setParent(newValue,parent);
 
     return 0;
 }
@@ -1007,6 +1026,15 @@ size_t getIndexFromArray(JsonArray* ary,JsonValue target){
         }
     }
     return (size_t) -1;
+}
+
+JsonValue getParent(JsonValue child){
+    if(child.type == JSON_OBJECT && child.value.object != NULL){
+        return child.value.object->parent;
+    }else if(child.type == JSON_ARRAY && child.value.array != NULL){
+        return child.value.array->parent;
+    }
+    return initJsonValue(JSON_NULL);
 }
 
 // Cherche une clé déjà échappée (forme stockée).
@@ -1413,6 +1441,7 @@ static JsonValue parseOBJ(char* json_str, size_t* position){
     }
     obj_value.value.object->listeOfSortedKey = NULL;
     obj_value.value.object->nbOfElement = 0;
+    obj_value.value.object->parent = initJsonValue(JSON_NULL);
     obj_value.value.object->listeOfPair = (JsonPair*)calloc(10, sizeof(JsonPair));
     if(obj_value.value.object->listeOfPair == NULL){
         free(obj_value.value.object);
@@ -1532,6 +1561,7 @@ static JsonValue parseOBJ(char* json_str, size_t* position){
             obj_value.value.string = cause;
             return obj_value;
         }
+        setParent(buffeur_pair.value,obj_value);
     }
     obj_value.value.object->nbOfElement = NumberOfElement;
 
@@ -1584,6 +1614,7 @@ static JsonValue parseARRAY(char* json_str, size_t* position){
         return ary_value;
     }
     ary_value.value.array->nbOfElement = 0;
+    ary_value.value.array->parent = initJsonValue(JSON_NULL);
     ary_value.value.array->listeOfValue = (JsonValue*)calloc(capacity, sizeof(JsonValue));
     if(ary_value.value.array->listeOfValue == NULL){
         free(ary_value.value.array);
@@ -1681,6 +1712,7 @@ static JsonValue parseARRAY(char* json_str, size_t* position){
             ary_value.value.string = cause;
             return ary_value;
         }
+        setParent(buffeur,ary_value);
     }
 
     *position = index + 1;
@@ -2060,6 +2092,7 @@ int cpyValue(JsonValue* dest,JsonValue* src){
             }
             dest->value.array->nbOfElement = 0;
             dest->value.array->listeOfValue = NULL;
+            dest->value.array->parent = initJsonValue(JSON_NULL);   // la copie n'est encore rangée nulle part
 
             state = cpyArray(dest->value.array,src->value.array);
             if(state){
@@ -2081,6 +2114,7 @@ int cpyValue(JsonValue* dest,JsonValue* src){
             dest->value.object->nbOfElement = 0;
             dest->value.object->listeOfPair = NULL;
             dest->value.object->listeOfSortedKey = NULL;
+            dest->value.object->parent = initJsonValue(JSON_NULL);   // la copie n'est encore rangée nulle part
 
             state = cpyObject(dest->value.object,src->value.object);
             if(state){
@@ -2148,6 +2182,10 @@ int cpyObject(JsonObject* dest,JsonObject* src){
         }
     }
 
+    // Les enfants copiés pointent vers dest, pas vers src
+    JsonValue parent = initJsonValue(JSON_OBJECT);
+    parent.value.object = dest;
+
     dest->nbOfElement = src->nbOfElement;
     for(size_t i=0;i<dest->nbOfElement;i++){
         state = bt_strcpy(&dest->listeOfPair[i].key,src->listeOfPair[i].key);
@@ -2181,6 +2219,7 @@ int cpyObject(JsonObject* dest,JsonObject* src){
             dest->nbOfElement = 0;
             return 1;
         }
+        setParent(dest->listeOfPair[i].value,parent);
     }
 
     if(dest->nbOfElement > 0){
@@ -2235,6 +2274,10 @@ int cpyArray(JsonArray* dest,JsonArray* src){
         return 1;
     }
 
+    // Les enfants copiés pointent vers dest, pas vers src
+    JsonValue parent = initJsonValue(JSON_ARRAY);
+    parent.value.array = dest;
+
     dest->nbOfElement = src->nbOfElement;
     for(size_t i=0; i < src->nbOfElement; i++){
         state = cpyValue(&dest->listeOfValue[i],&src->listeOfValue[i]);
@@ -2249,6 +2292,7 @@ int cpyArray(JsonArray* dest,JsonArray* src){
             dest->nbOfElement = 0;
             return 1;
         }
+        setParent(dest->listeOfValue[i],parent);
     }
 
     return 0;
@@ -2408,6 +2452,14 @@ static JsonType getType(char* json_str,size_t position){
         break;
         default:
             return JSON_ERROR;
+    }
+}
+
+static void setParent(JsonValue child,JsonValue parent){
+    if(child.type == JSON_OBJECT){
+        child.value.object->parent = parent;
+    }else if(child.type == JSON_ARRAY){
+        child.value.array->parent = parent;
     }
 }
 
