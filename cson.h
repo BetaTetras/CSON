@@ -1,6 +1,6 @@
 #ifndef CSON_H
 #define CSON_H
-#define VERSION_CSON 2.2
+#define VERSION_CSON 2.3
 
 // CSON : lecture, modification et écriture de JSON en C (voir README.md).
 // Seules les fonctions déclarées ici font partie de la bibliothèque.
@@ -50,6 +50,7 @@ typedef struct JsonPair{
 
 typedef struct JsonArray{
     size_t nbOfElement;
+    size_t capacity;            // interne : nombre de cases réservées dans listeOfValue
     JsonValue * listeOfValue;
 
     JsonValue parent;
@@ -58,6 +59,7 @@ typedef struct JsonArray{
 
 typedef struct JsonObject{
     size_t nbOfElement;
+    size_t capacity;            // interne : nombre de cases réservées dans listeOfPair
     JsonPair * listeOfPair;
 
     JsonValue parent;
@@ -174,10 +176,10 @@ int sprintfValue(char** dest, JsonValue value);
 
 //////////////////////////////////////////// libération ////////////////////////////////////////////
 
-void freeValue(JsonValue value);   // libère tout ce que contient la valeur (récursivement)
+void freeValue(JsonValue* value);   // libère tout ce que contient la valeur (récursivement)
 void freeObject(JsonObject *obj);  // libère l'objet et la structure elle-même
 void freeArray(JsonArray *ary);    // libère le tableau et la structure elle-même
-// Les trois effacent (mettent à 0) les strings et les clés avant de les libérer.
+// Les trois effacent (mettent à 0) les strings, les clés et les nombres avant de les libérer.
 
 // Met à 0 les `size` premiers octets de str, sans que le compilateur puisse supprimer l'effacement.
 // À appeler avant free() sur un texte sensible, par exemple le mot de passe rendu par unescapeString.

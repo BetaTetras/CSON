@@ -9,7 +9,7 @@
 #define JSON_MAX_DEPTH 512
 #define HEXA_TAB "0123456789abcdef"
 
-#define VERSION_CSON 2.2
+#define VERSION_CSON 2.3
 
 // Les types et les fonctions publiques sont dans cson.h.
 // Tout ce qui suit est interne : "static" les rend invisibles en dehors de ce fichier.
@@ -28,6 +28,7 @@ static void setParent(JsonValue child,JsonValue parent,char* key);
 static int bt_qsort(char** list,size_t size);
 static int bt_dichotomie(char** list, size_t size, char* key, size_t* pos,int* found);
 static void swap(char** str1,char** str2);
+static void* bt_realloc(void *oldMemory ,size_t oldSize,size_t newSize);
 
 
 // parsing (suppose un texte déjà validé par validateJson)
@@ -571,6 +572,7 @@ int newJsonObject(JsonValue* dest){
     }
     dest->value.object->nbOfElement = 0;
     dest->value.object->listeOfPair = NULL;
+    dest->value.object->capacity = 0;
     dest->value.object->listeOfSortedKey = NULL;
     dest->value.object->parent = initJsonValue(JSON_NULL);
     dest->value.object->key = NULL;
@@ -593,6 +595,7 @@ int newJsonArray(JsonValue* dest){
     }
     dest->value.array->nbOfElement = 0;
     dest->value.array->listeOfValue = NULL;
+    dest->value.array->capacity = 0;
     dest->value.array->parent = initJsonValue(JSON_NULL);
     dest->value.array->key = NULL;
 
@@ -751,31 +754,37 @@ int addToObject(JsonObject* obj, char* key, JsonValue value,size_t index){
         return 1;
     }
 
-    JsonPair* newListe = (JsonPair*)realloc(obj->listeOfPair, (obj->nbOfElement + 1) * sizeof(JsonPair));
-    if(newListe == NULL){
-        fprintf(stderr, "Error : allocation failed while adding to the object\n");
-        stringToZero(cpy_key, bt_strlen(cpy_key));
-        free(cpy_key);
-        freeValue(cpy_value);
-        return 1;
+    // Plus de case libre : on double la liste. L'agrandir d'une seule case à chaque ajout serait très lent,
+    // car bt_realloc recopie et efface toute la liste
+    if(obj->nbOfElement == obj->capacity){
+        size_t newCapacity = obj->capacity == 0 ? 4 : obj->capacity * 2;
+        JsonPair* newListe = (JsonPair*)bt_realloc(obj->listeOfPair, obj->nbOfElement * sizeof(JsonPair), newCapacity * sizeof(JsonPair));
+        if(newListe == NULL){
+            fprintf(stderr, "Error : allocation failed while adding to the object\n");
+            stringToZero(cpy_key, bt_strlen(cpy_key));
+            free(cpy_key);
+            freeValue(&cpy_value);
+            return 1;
+        }
+        obj->listeOfPair = newListe;
+        obj->capacity = newCapacity;
     }
-    obj->listeOfPair = newListe;
     char** newSorted = (char**)realloc(obj->listeOfSortedKey, (obj->nbOfElement + 1) * sizeof(char*));
     if(newSorted == NULL){
         fprintf(stderr, "Error : allocation failed while adding to the object\n");
         stringToZero(cpy_key, bt_strlen(cpy_key));
         free(cpy_key);
-        freeValue(cpy_value);
+        freeValue(&cpy_value);
         return 1;
     }
     obj->listeOfSortedKey = newSorted;
 
     for(size_t i = obj->nbOfElement; i > index; i--){
-        newListe[i] = newListe[i-1];
+        obj->listeOfPair[i] = obj->listeOfPair[i-1];
     }
 
-    newListe[index].key = cpy_key;
-    newListe[index].value = cpy_value;
+    obj->listeOfPair[index].key = cpy_key;
+    obj->listeOfPair[index].value = cpy_value;
     for(size_t i = obj->nbOfElement; i > sortedPos; i--){
         obj->listeOfSortedKey[i] = obj->listeOfSortedKey[i-1];
     }
@@ -801,18 +810,24 @@ int addToArray(JsonArray* ary, JsonValue value, size_t index){
         return 1;
     }
 
-    JsonValue* newListe = (JsonValue*)realloc(ary->listeOfValue, (ary->nbOfElement + 1) * sizeof(JsonValue));
-    if(newListe == NULL){
-        fprintf(stderr, "Error : allocation failed while adding to the array\n");
-        freeValue(cpy_value);
-        return 1;
+    // Plus de case libre : on double la liste. L'agrandir d'une seule case à chaque ajout serait très lent,
+    // car bt_realloc recopie et efface toute la liste
+    if(ary->nbOfElement == ary->capacity){
+        size_t newCapacity = ary->capacity == 0 ? 4 : ary->capacity * 2;
+        JsonValue* newListe = (JsonValue*)bt_realloc(ary->listeOfValue, ary->nbOfElement * sizeof(JsonValue), newCapacity * sizeof(JsonValue));
+        if(newListe == NULL){
+            fprintf(stderr, "Error : allocation failed while adding to the array\n");
+            freeValue(&cpy_value);
+            return 1;
+        }
+        ary->listeOfValue = newListe;
+        ary->capacity = newCapacity;
     }
-    ary->listeOfValue = newListe;
 
     for(size_t i = ary->nbOfElement; i > index; i--){
-        newListe[i] = newListe[i-1];
+        ary->listeOfValue[i] = ary->listeOfValue[i-1];
     }
-    newListe[index] = cpy_value;
+    ary->listeOfValue[index] = cpy_value;
     ary->nbOfElement++;
 
     JsonValue parent = initJsonValue(JSON_ARRAY);
@@ -841,24 +856,23 @@ int removeFromObject(JsonObject* obj, size_t index){
 
     stringToZero(obj->listeOfPair[index].key, bt_strlen(obj->listeOfPair[index].key));
     free(obj->listeOfPair[index].key);
-    freeValue(obj->listeOfPair[index].value);
+    freeValue(&obj->listeOfPair[index].value);
 
     for(size_t i = index; i < obj->nbOfElement - 1; i++){
         obj->listeOfPair[i] = obj->listeOfPair[i + 1];
     }
 
+    // La dernière case ne sert plus, mais contient encore une copie de l'élément décalé : on l'efface
     obj->nbOfElement--;
+    stringToZero((char*)&obj->listeOfPair[obj->nbOfElement], sizeof(JsonPair));
 
     if(obj->nbOfElement == 0){
         free(obj->listeOfPair);
         free(obj->listeOfSortedKey);
         obj->listeOfPair = NULL;
+        obj->capacity = 0;
         obj->listeOfSortedKey = NULL;
     }else{
-        JsonPair* newListe = (JsonPair*)realloc(obj->listeOfPair, obj->nbOfElement * sizeof(JsonPair));
-        if(newListe != NULL){
-            obj->listeOfPair = newListe;
-        }
         char** tmp = realloc(obj->listeOfSortedKey,obj->nbOfElement * sizeof(char*));
         if(tmp != NULL){    
             obj->listeOfSortedKey = tmp;
@@ -874,22 +888,20 @@ int removeFromArray(JsonArray* ary, size_t index){
         return 1;
     }
 
-    freeValue(ary->listeOfValue[index]);
+    freeValue(&ary->listeOfValue[index]);
 
     for(size_t i = index; i < ary->nbOfElement - 1; i++){
         ary->listeOfValue[i] = ary->listeOfValue[i + 1];
     }
 
+    // La dernière case ne sert plus, mais contient encore une copie de l'élément décalé : on l'efface
     ary->nbOfElement--;
+    stringToZero((char*)&ary->listeOfValue[ary->nbOfElement], sizeof(JsonValue));
 
     if(ary->nbOfElement == 0){
         free(ary->listeOfValue);
         ary->listeOfValue = NULL;
-    }else{
-        JsonValue* newListe = (JsonValue*)realloc(ary->listeOfValue, ary->nbOfElement * sizeof(JsonValue));
-        if(newListe != NULL){
-            ary->listeOfValue = newListe;
-        }
+        ary->capacity = 0;
     }
 
     return 0;
@@ -943,7 +955,7 @@ int modifyObject(JsonObject* obj,JsonPair paire,size_t index){
 
     stringToZero(obj->listeOfPair[index].key, bt_strlen(obj->listeOfPair[index].key));
     free(obj->listeOfPair[index].key);
-    freeValue(obj->listeOfPair[index].value);
+    freeValue(&obj->listeOfPair[index].value);
     obj->listeOfPair[index] = newPair;
 
     JsonValue parent = initJsonValue(JSON_OBJECT);
@@ -965,7 +977,7 @@ int modifyArray(JsonArray* ary, JsonValue value, size_t index){
         return 1;
     }
 
-    freeValue(ary->listeOfValue[index]);
+    freeValue(&ary->listeOfValue[index]);
     ary->listeOfValue[index] = newValue;
 
     JsonValue parent = initJsonValue(JSON_ARRAY);
@@ -1479,7 +1491,7 @@ static JsonValue parseOBJ(char* json_str, size_t* position){
 
         if(capacity <= NumberOfElement){
             capacity *= 2;
-            JsonPair* tmp = (JsonPair*)realloc(obj_value.value.object->listeOfPair, capacity * sizeof(JsonPair));
+            JsonPair* tmp = (JsonPair*)bt_realloc(obj_value.value.object->listeOfPair, NumberOfElement * sizeof(JsonPair), capacity * sizeof(JsonPair));
             if(tmp == NULL){
                 obj_value.value.object->nbOfElement = NumberOfElement;
                 freeObject(obj_value.value.object);
@@ -1502,7 +1514,7 @@ static JsonValue parseOBJ(char* json_str, size_t* position){
         }
         buffeur_pair.key = NULL;
         state = bt_strcpy(&buffeur_pair.key, buffeur_value.value.string);
-        freeValue(buffeur_value);
+        freeValue(&buffeur_value);
         if(state){
             obj_value.value.object->nbOfElement = NumberOfElement;
             freeObject(obj_value.value.object);
@@ -1576,6 +1588,7 @@ static JsonValue parseOBJ(char* json_str, size_t* position){
         setParent(buffeur_pair.value,obj_value,buffeur_pair.key);
     }
     obj_value.value.object->nbOfElement = NumberOfElement;
+    obj_value.value.object->capacity = capacity;
 
     int doublons = 0;
     if(NumberOfElement >= 1){
@@ -1652,7 +1665,7 @@ static JsonValue parseARRAY(char* json_str, size_t* position){
 
         if(capacity <= NumberOfElement){
             capacity *= 2;
-            JsonValue* tmp = (JsonValue*)realloc(ary_value.value.array->listeOfValue, capacity * sizeof(JsonValue));
+            JsonValue* tmp = (JsonValue*)bt_realloc(ary_value.value.array->listeOfValue, NumberOfElement * sizeof(JsonValue), capacity * sizeof(JsonValue));
             if(tmp == NULL){
                 ary_value.value.array->nbOfElement = NumberOfElement;
                 freeArray(ary_value.value.array);
@@ -1730,6 +1743,7 @@ static JsonValue parseARRAY(char* json_str, size_t* position){
 
     *position = index + 1;
     ary_value.value.array->nbOfElement = NumberOfElement;
+    ary_value.value.array->capacity = capacity;
     return ary_value;
 }
 
@@ -1868,7 +1882,6 @@ static JsonValue parseBOOL(char* json_str, size_t* position){
     if(state == 1){
         boo_value.value.string = "out of memory";
         free(buffer);
-        *position = indexEnd;
         return boo_value;
     }
     
@@ -1903,7 +1916,6 @@ static JsonValue parseNULL(char* json_str,size_t* position){
     state = bt_strcpybxy(&buffer, json_str, *position, indexEnd - 1);
     if(state == 1){
         null_value.value.string = "out of memory";
-        *position = indexEnd;
         free(buffer);
         return null_value;
     }
@@ -1989,26 +2001,28 @@ static JsonValue parseValue(char* json_str, size_t* position) {
     }
 }
 //////////////////////////////////////////// free function ////////////////////////////////////////////
-void freeValue(JsonValue value){
-    switch(value.type){
+void freeValue(JsonValue* value){
+    switch(value->type){
         case JSON_BOOL:
         case JSON_DECIMAL:
-        case JSON_NULL:
         case JSON_NUMBER:
+            stringToZero((char*)&value->value, sizeof(value->value));
+            break;
+        case JSON_NULL:
         case JSON_ERROR:
         break;
         case JSON_STRING:
         case JSON_EXPONENTIAL:{
-            stringToZero(value.value.string, bt_strlen(value.value.string));
-            free(value.value.string);
+            stringToZero(value->value.string, bt_strlen(value->value.string));
+            free(value->value.string);
         }
         break;
         case JSON_OBJECT:{
-            freeObject(value.value.object);
+            freeObject(value->value.object);
         }
         break;
         case JSON_ARRAY:{
-            freeArray(value.value.array);
+            freeArray(value->value.array);
         }
         break;
     }
@@ -2022,7 +2036,7 @@ void freeObject(JsonObject *obj){
     for(size_t i=0;i<obj->nbOfElement;i++){
         stringToZero(obj->listeOfPair[i].key, bt_strlen(obj->listeOfPair[i].key));
         free(obj->listeOfPair[i].key);
-        freeValue(obj->listeOfPair[i].value);
+        freeValue(&obj->listeOfPair[i].value);
     }
 
     free(obj->listeOfPair);
@@ -2036,7 +2050,7 @@ void freeArray(JsonArray *ary){
         return;
     }
     for(size_t i = 0; i < ary->nbOfElement; i++){
-        freeValue(ary->listeOfValue[i]);
+        freeValue(&ary->listeOfValue[i]);
     }
     free(ary->listeOfValue);
     free(ary);
@@ -2105,6 +2119,7 @@ int cpyValue(JsonValue* dest,JsonValue* src){
             }
             dest->value.array->nbOfElement = 0;
             dest->value.array->listeOfValue = NULL;
+            dest->value.array->capacity = 0;
             dest->value.array->parent = initJsonValue(JSON_NULL);   // la copie n'est encore rangée nulle part
             dest->value.array->key = NULL;
 
@@ -2127,6 +2142,7 @@ int cpyValue(JsonValue* dest,JsonValue* src){
             }
             dest->value.object->nbOfElement = 0;
             dest->value.object->listeOfPair = NULL;
+            dest->value.object->capacity = 0;
             dest->value.object->listeOfSortedKey = NULL;
             dest->value.object->parent = initJsonValue(JSON_NULL);   // la copie n'est encore rangée nulle part
             dest->value.object->key = NULL;
@@ -2183,13 +2199,14 @@ int cpyObject(JsonObject* dest,JsonObject* src){
             for(size_t i = 0; i < dest->nbOfElement; i++){
                 stringToZero(dest->listeOfPair[i].key, bt_strlen(dest->listeOfPair[i].key));
                 free(dest->listeOfPair[i].key);
-                freeValue(dest->listeOfPair[i].value);
+                freeValue(&dest->listeOfPair[i].value);
             }
             free(dest->listeOfPair);
             dest->listeOfPair = NULL;
+            dest->capacity = 0;
             free(dest->listeOfSortedKey);
             dest->listeOfSortedKey = NULL;
-
+            dest->nbOfElement = 0;
         }
         dest->listeOfPair = (JsonPair*)calloc(src->nbOfElement, sizeof(JsonPair));
         if(dest->listeOfPair == NULL && src->nbOfElement > 0){
@@ -2202,6 +2219,7 @@ int cpyObject(JsonObject* dest,JsonObject* src){
     parent.value.object = dest;
 
     dest->nbOfElement = src->nbOfElement;
+    dest->capacity = src->nbOfElement;
     for(size_t i=0;i<dest->nbOfElement;i++){
         state = bt_strcpy(&dest->listeOfPair[i].key,src->listeOfPair[i].key);
         if(state){
@@ -2209,11 +2227,12 @@ int cpyObject(JsonObject* dest,JsonObject* src){
             for(size_t j = 0; j < i; j++){
                 stringToZero(dest->listeOfPair[j].key, bt_strlen(dest->listeOfPair[j].key));
                 free(dest->listeOfPair[j].key);
-                freeValue(dest->listeOfPair[j].value);
+                freeValue(&dest->listeOfPair[j].value);
                 
             }
             free(dest->listeOfPair);
             dest->listeOfPair = NULL;
+            dest->capacity = 0;
             dest->nbOfElement = 0;
             return 1;
         }
@@ -2226,11 +2245,12 @@ int cpyObject(JsonObject* dest,JsonObject* src){
             for(size_t j = 0; j < i; j++){
                 stringToZero(dest->listeOfPair[j].key, bt_strlen(dest->listeOfPair[j].key));
                 free(dest->listeOfPair[j].key);
-                freeValue(dest->listeOfPair[j].value);
+                freeValue(&dest->listeOfPair[j].value);
                 dest->nbOfElement = 0;
             }
             free(dest->listeOfPair);
             dest->listeOfPair = NULL;
+            dest->capacity = 0;
             dest->nbOfElement = 0;
             return 1;
         }
@@ -2244,10 +2264,11 @@ int cpyObject(JsonObject* dest,JsonObject* src){
             for(size_t j = 0; j < dest->nbOfElement; j++){
                 stringToZero(dest->listeOfPair[j].key, bt_strlen(dest->listeOfPair[j].key));
                 free(dest->listeOfPair[j].key);
-                freeValue(dest->listeOfPair[j].value);
+                freeValue(&dest->listeOfPair[j].value);
             }
             free(dest->listeOfPair);
             dest->listeOfPair = NULL;
+            dest->capacity = 0;
             dest->nbOfElement = 0;
             return 1;
         }
@@ -2276,10 +2297,11 @@ int cpyArray(JsonArray* dest,JsonArray* src){
     // dest contient déjà des valeurs -> on les libère, sa liste peut être plus petite que src
     if(dest->listeOfValue != NULL){
         for(size_t i = 0; i < dest->nbOfElement; i++){
-            freeValue(dest->listeOfValue[i]);
+            freeValue(&dest->listeOfValue[i]);
         }
         free(dest->listeOfValue);
         dest->listeOfValue = NULL;
+        dest->capacity = 0;
         dest->nbOfElement = 0;
     }
 
@@ -2294,16 +2316,18 @@ int cpyArray(JsonArray* dest,JsonArray* src){
     parent.value.array = dest;
 
     dest->nbOfElement = src->nbOfElement;
+    dest->capacity = src->nbOfElement;
     for(size_t i=0; i < src->nbOfElement; i++){
         state = cpyValue(&dest->listeOfValue[i],&src->listeOfValue[i]);
         if(state){
             fprintf(stderr, "Error : copy of an array element failed\n");
             for(size_t j = 0; j < i; j++){
-                freeValue(dest->listeOfValue[j]);
+                freeValue(&dest->listeOfValue[j]);
             }
             // On laisse dest vide et cohérent (sinon double free au prochain freeArray)
             free(dest->listeOfValue);
             dest->listeOfValue = NULL;
+            dest->capacity = 0;
             dest->nbOfElement = 0;
             return 1;
         }
@@ -2973,17 +2997,30 @@ static int bt_qsort(char** list,size_t size){
     char* pivot = list[size-1];
     size_t i = 0;
     for(size_t j=0;j<=size-2;j++){
-        if(bt_strcmp(list[j],pivot) < 0){
+        int state = bt_strcmp(list[j],pivot);
+        if(state < 0){
             swap(&list[i],&list[j]);
             i++;
+        }else if(state > 0){
+
+        }else{
+
         }
     }
     swap(&list[i],&list[size-1]);
+
+    size_t k = i + 1;                          // la case juste après le pivot
+    for(size_t j = i + 1; j < size; j++){      // on regarde ceux de droite un par un
+        if(bt_strcmp(list[j],list[i]) == 0){   // égal au pivot ?
+            swap(&list[k],&list[j]);           // oui : on le colle au pivot
+            k++;                               // le prochain ira dans la case d'après
+        }
+    }
     
     // On sort la partie de droite
     bt_qsort(list,i);
     // On sort la partie de gauche
-    bt_qsort(list + i + 1,size - i - 1);
+    bt_qsort(list + k,size - k);
 
     return 0;
 }
@@ -3021,6 +3058,26 @@ static void swap(char** str1,char** str2){
     char* buffer = *(str1);
     *(str1) = *(str2);
     *(str2) = buffer;
+}
+
+static void* bt_realloc(void *oldMemory ,size_t oldSize,size_t newSize){
+    // On crée l'alloc
+    char* oldMem = (char*)oldMemory;
+    char* newMem = (char*)calloc(newSize,1);
+    if(newMem == NULL){
+        return NULL;
+    }
+
+    // On copie oldMemory dans newMemory
+    for(size_t i=0;i<oldSize && i<newSize;i++){
+        newMem[i] = oldMem[i];
+    }
+
+    // On met tout a 0 pour effacée la trace
+    stringToZero(oldMem,oldSize);
+
+    free(oldMem);
+    return newMem;
 }
 
 ////////////////////////////////////////////////////
